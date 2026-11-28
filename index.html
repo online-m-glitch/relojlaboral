@@ -203,19 +203,64 @@ function ubiEditorHTML(p, u) {
       </div>
       <p id="${p}Info" class="text-xs text-slate-400"></p>
       <div id="${p}Mapa" class="rounded-xl overflow-hidden border border-slate-700 bg-slate-900 h-48 flex items-center justify-center text-xs text-slate-500">Sin ubicación cargada</div>
+      <p class="text-xs text-slate-400"><i class="fa-solid fa-hand-pointer"></i> Para más exactitud: <b>arrastrá el pin</b> o <b>tocá el mapa</b> donde está la entrada. Arriba a la izquierda podés cambiar entre <b>Satélite</b> y <b>Calles</b>. El círculo verde es el radio permitido.</p>
     </div>`;
 }
 function ubiLeer(p) {
   const lat = parseFloat(String($(p + "Lat").value).replace(",", ".")), lng = parseFloat(String($(p + "Lng").value).replace(",", "."));
   return { lat: isFinite(lat) ? lat : null, lng: isFinite(lng) ? lng : null, radio: Math.round(+$(p + "Radio").value || 0) };
 }
-function ubiMapa(p) {
+// Mapa interactivo (Leaflet): se arrastra el pin o se toca el mapa para ajustar el punto exacto. Capa de calles o satelital.
+let _leaflet = null;
+function cargarLeaflet() {
+  if (window.L) return Promise.resolve();
+  if (_leaflet) return _leaflet;
+  _leaflet = new Promise((res, rej) => {
+    const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css"; document.head.appendChild(css);
+    const sc = document.createElement("script"); sc.src = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js";
+    sc.onload = () => res(); sc.onerror = () => { _leaflet = null; rej(new Error("No se pudo cargar el mapa")); }; document.head.appendChild(sc);
+  });
+  return _leaflet;
+}
+S.mapas = S.mapas || {};
+async function ubiMapa(p) {
   const u = ubiLeer(p), box = $(p + "Mapa");
   if (!box) return;
-  if (u.lat == null || u.lng == null || Math.abs(u.lat) > 90 || Math.abs(u.lng) > 180) { box.innerHTML = "Sin ubicación cargada"; return; }
-  const d = Math.max(0.002, (u.radio || 150) / 111000 * 2.2);
-  const src = `https://www.openstreetmap.org/export/embed.html?bbox=${u.lng - d},${u.lat - d},${u.lng + d},${u.lat + d}&layer=mapnik&marker=${u.lat},${u.lng}`;
-  box.innerHTML = `<iframe title="Mapa" class="w-full h-full" loading="lazy" src="${src}"></iframe>`;
+  if (u.lat == null || u.lng == null || Math.abs(u.lat) > 90 || Math.abs(u.lng) > 180) {
+    if (S.mapas[p]) { try { S.mapas[p].map.remove(); } catch {} delete S.mapas[p]; }
+    box.innerHTML = "Sin ubicación cargada"; return;
+  }
+  const radio = Math.max(20, u.radio || 150);
+  let m = S.mapas[p];
+  if (m && m.box === box) {
+    m.marker.setLatLng([u.lat, u.lng]); m.circle.setLatLng([u.lat, u.lng]).setRadius(radio);
+    if (!m.map.getBounds().contains([u.lat, u.lng])) m.map.setView([u.lat, u.lng]);
+    return;
+  }
+  if (m) { try { m.map.remove(); } catch {} delete S.mapas[p]; }
+  try { await cargarLeaflet(); } catch {
+    const d = Math.max(0.002, radio / 111000 * 2.2);
+    box.innerHTML = `<iframe title="Mapa" class="w-full h-full" loading="lazy" src="https://www.openstreetmap.org/export/embed.html?bbox=${u.lng - d},${u.lat - d},${u.lng + d},${u.lat + d}&layer=mapnik&marker=${u.lat},${u.lng}"></iframe>`;
+    return;
+  }
+  if ($(p + "Mapa") !== box) return;
+  box.innerHTML = ""; box.classList.remove("flex", "items-center", "justify-center"); box.style.height = "300px";
+  const calles = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" });
+  const sat = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", { maxZoom: 19, attribution: "Imágenes © Esri" });
+  const map = L.map(box, { layers: [sat], zoomControl: true }).setView([u.lat, u.lng], 18);
+  L.control.layers({ "Satélite": sat, "Calles": calles }, null, { position: "topleft" }).addTo(map);
+  const marker = L.marker([u.lat, u.lng], { draggable: true, autoPan: true }).addTo(map);
+  const circle = L.circle([u.lat, u.lng], { radius: radio, color: "#16a34a", weight: 2, fillOpacity: 0.12 }).addTo(map);
+  const mover = ll => {
+    marker.setLatLng(ll); circle.setLatLng(ll);
+    $(p + "Lat").value = ll.lat.toFixed(6); $(p + "Lng").value = ll.lng.toFixed(6);
+    $(p + "Info").textContent = "Punto ajustado a mano en el mapa. Guardá para aplicarlo.";
+  };
+  marker.on("drag", e => circle.setLatLng(e.latlng));
+  marker.on("dragend", () => mover(marker.getLatLng()));
+  map.on("click", e => mover(e.latlng));
+  S.mapas[p] = { map, marker, circle, box };
+  setTimeout(() => map.invalidateSize(), 250);
 }
 function ubiSet(p, lat, lng, info) {
   $(p + "Lat").value = (+lat).toFixed(6); $(p + "Lng").value = (+lng).toFixed(6);
