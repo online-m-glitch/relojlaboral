@@ -2794,6 +2794,9 @@ async function fichar(tipo) {
     estadoFichaje("📍 Obteniendo tu ubicación…");
     pos = await obtenerUbicacion();
     if (pos.error) {
+      // Avisar al encargado (Telegram) aunque el celular no haya podido mandar la ubicación.
+      const cod = !navigator.geolocation ? "no_soportado" : pos.codigo === 1 ? "bloqueado" : pos.codigo === 3 ? "sin_senal" : "apagado";
+      rpc("rl_reportar_error_ubicacion", { p_token: qrParam, p_dni: dni, p_tipo: tipo, p_codigo: cod }).catch(() => {});
       if (pos.codigo === 1) mostrarAyudaUbicacion("denegado");
       else if (pos.codigo === 2) mostrarAyudaUbicacion("apagado");
       return reactivar(pos.error);
