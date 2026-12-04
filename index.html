@@ -575,6 +575,7 @@ function cardEmpresa(emp, ofis, nCols) {
         <button class="btn btn-sm btn-sec" onclick="abrirUsuarios('${emp.id}')"><i class="fa-solid fa-user-shield"></i>Usuarios</button>
         <button class="btn btn-sm btn-sec" onclick="abrirEditarEmpresa('${emp.id}')"><i class="fa-solid fa-pen"></i>Editar</button>
         <button class="btn btn-sm ${emp.activa ? "btn-dan" : "btn-sec"}" onclick="toggleEmpresa('${emp.id}', ${!emp.activa})">${emp.activa ? "Desactivar" : "Activar"}</button>
+        ${S.perfil?.rol === "superadmin" ? `<button class="btn btn-sm btn-dan" title="Eliminar empresa" onclick="borrarEmpresa('${emp.id}')"><i class="fa-solid fa-trash"></i>Eliminar</button>` : ""}
       </div>
     </div>
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -681,7 +682,7 @@ function abrirEditarEmpresa(id) {
         </div>
       </div>
       <div class="flex justify-between gap-2 pt-2">
-        <button class="btn btn-dan" onclick="borrarEmpresa('${id}')"><i class="fa-solid fa-trash"></i>Eliminar</button>
+        ${S.perfil?.rol === "superadmin" ? `<button class="btn btn-dan" onclick="borrarEmpresa('${id}')"><i class="fa-solid fa-trash"></i>Eliminar</button>` : "<span></span>"}
         <div class="flex gap-2"><button class="btn btn-sec" onclick="cerrarModal()">Cancelar</button><button class="btn btn-pri" onclick="guardarEmpresa('${id}')">Guardar</button></div>
       </div>
     </div>`);
@@ -703,6 +704,7 @@ async function toggleEmpresa(id, activa) {
   toast(activa ? "Empresa activada" : "Empresa desactivada"); renderSuperEmpresas();
 }
 async function borrarEmpresa(id) {
+  if (S.perfil?.rol !== "superadmin") return toast("Solo el superadministrador puede eliminar empresas", "error");
   const e = S.cache.empresas.find(x => x.id === id);
   if (prompt(`Esto borra la empresa, sus oficinas, colaboradores, usuarios y TODOS sus fichajes.\nEscribí el nombre "${e.nombre}" para confirmar:`) !== e.nombre) return;
   try {
