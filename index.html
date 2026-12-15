@@ -116,7 +116,7 @@ const esFullEmp = e => !!e && (e.plan === "full" || (e.plan === "demo" && e.demo
 const esFull = () => esFullEmp(S.empresa);
 // ---- Permisos: admin (o superadmin) = todo; encargado = lo que eligió el admin ----
 const SECCIONES = [["panel", "Panel"], ["oficinas", "Oficinas / QR"], ["colaboradores", "Colaboradores"], ["registros", "Registros"],
-  ["licencias", "Licencias", true], ["feriados", "Feriados", true], ["reportes", "Reportes", true], ["comunicados", "Comunicados", true], ["configuracion", "Configuración"]];
+  ["licencias", "Licencias", true], ["feriados", "Feriados", true], ["reportes", "Reportes", true], ["comunicados", "Comunicados", true], ["sueldos", "Sueldos y adelantos", true], ["configuracion", "Configuración"]];
 const esAdmin = () => S.perfil?.rol === "superadmin" || S.perfil?.cargo !== "encargado";
 const perm = sec => esAdmin() ? "editar" : ((S.perfil?.permisos || {})[sec] || "no");
 const puedeVer = sec => perm(sec) !== "no";
@@ -919,6 +919,7 @@ const TABS = [
   ["ausencias", "Licencias", "fa-umbrella-beach", true, "licencias"],
   ["feriados", "Feriados", "fa-calendar-xmark", true, "feriados"],
   ["comunicados", "Comunicados", "fa-bullhorn", true, "comunicados"],
+  ["sueldos", "Sueldos", "fa-wallet", true, "sueldos"],
   ["avisos", "Avisos Telegram", "fa-bell", true, "panel"],
   ["encargados", "Encargados", "fa-user-shield", false, "admin"],
   ["ajustes", "Configuración", "fa-gear", false, "configuracion"],
@@ -966,7 +967,7 @@ function renderEmpresa() {
   if (!vis.some(t => t[4] !== "*") && S.tab !== "ayuda") { $("empMain").innerHTML = `<div class="card p-8 max-w-md mx-auto text-center mt-10"><i class="fa-solid fa-lock text-3xl text-slate-400"></i>
     <h3 class="text-lg font-bold mt-3">Todavía no tenés secciones habilitadas</h3><p class="text-sm text-slate-400 mt-2">Pedile al administrador de tu empresa que te dé acceso.</p></div>`; return; }
   if (!vis.some(t => t[0] === S.tab)) S.tab = vis[0][0];
-  ({ encargados: tabEncargados, panel: tabPanel, oficinas: tabOficinas, colaboradores: tabColaboradores, registros: tabRegistros, ausencias: tabAusencias, feriados: tabFeriados, ajustes: tabAjustes, avisos: tabAvisos, comunicados: tabComunicados, ayuda: tabAyuda })[S.tab]();
+  ({ encargados: tabEncargados, panel: tabPanel, oficinas: tabOficinas, colaboradores: tabColaboradores, registros: tabRegistros, ausencias: tabAusencias, feriados: tabFeriados, ajustes: tabAjustes, avisos: tabAvisos, comunicados: tabComunicados, sueldos: tabSueldos, ayuda: tabAyuda })[S.tab]();
 }
 
 // ---- Panel ----
@@ -1967,6 +1968,295 @@ async function resolverPedido(id, aprobar) {
 }
 
 // ================== PORTAL DEL EMPLEADO (celular vinculado + DNI) ==================
+// ---- Sueldos (Full): cuenta corriente por empleado y recibos de sueldo ----
+// Monto positivo = lo debe el empleado (adelanto, préstamo, descuento). Negativo = descontado en el sueldo o devuelto.
+const CC_TIPOS = {
+  adelanto: ["Adelanto / vale", "💵", 1], prestamo: ["Préstamo en cuotas", "🏦", 1], descuento: ["Descuento (rotura, ropa, etc.)", "🧾", 1],
+  descontado: ["Descontado en el sueldo", "✅", -1], devolucion: ["Devolvió en efectivo", "↩️", -1],
+};
+const fPesos = n => "$ " + Number(n || 0).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const mesISO = (d = hoyISO()) => d.slice(0, 7);
+const mesTxt = m => { const [a, b] = m.split("-"); return ["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"][+b - 1] + " " + a; };
+const mesesEntre = (desde, hasta) => (+hasta.slice(0, 4) - +desde.slice(0, 4)) * 12 + (+hasta.slice(5, 7) - +desde.slice(5, 7));
+// Parte de un préstamo que todavía no vence en el mes M (no se descuenta ese mes).
+function ccCuotasFuturas(movs, mes) {
+  return movs.filter(m => m.tipo === "prestamo" && !m.anulado_en).reduce((s, m) => {
+    const vencidas = Math.min(m.cuotas, Math.max(0, mesesEntre(m.cuota_desde.slice(0, 7), mes) + 1));
+    return s + Number(m.monto) * (m.cuotas - vencidas) / m.cuotas;
+  }, 0);
+}
+function ccResumen(colabs, movs) {
+  const por = new Map(colabs.map(c => [c.id, { c, movs: [], saldo: 0 }]));
+  for (const m of movs) { const r = por.get(m.colaborador_id); if (!r) continue; r.movs.push(m); if (!m.anulado_en) r.saldo += Number(m.monto); }
+  for (const r of por.values()) r.saldo = Math.round(r.saldo * 100) / 100;
+  return por;
+}
+async function sueldosCargar() {
+  const [c, m, r] = await Promise.all([
+    sb.from("colaboradores").select("id, nombre, dni, estado, oficina_id").eq("empresa_id", S.empresaId).order("nombre"),
+    sb.from("cc_movimientos").select("*").eq("empresa_id", S.empresaId).order("fecha", { ascending: false }).order("id", { ascending: false }),
+    sb.from("recibos").select("*").eq("empresa_id", S.empresaId).order("periodo", { ascending: false }).order("id", { ascending: false }),
+  ]);
+  const err = c.error || m.error || r.error; if (err) throw err;
+  S.su = Object.assign(S.su || { vista: "cuenta", mes: mesISO(), mesRec: mesISO(), q: "" }, { colabs: c.data || [], movs: m.data || [], recibos: r.data || [] });
+  S.su.res = ccResumen(S.su.colabs, S.su.movs);
+}
+async function tabSueldos() {
+  $("empMain").innerHTML = cargando();
+  try { await sueldosCargar(); } catch (e) { if ($("empMain")) $("empMain").innerHTML = `<p class="text-red-400">${esc(errTxt(e))}</p>`; return; }
+  if (S.tab !== "sueldos" || !$("empMain")) return;
+  pintarSueldos();
+}
+function pintarSueldos() {
+  const su = S.su, ed = puedeEditar("sueldos");
+  const chip = (k, t) => `<button class="btn btn-sm ${su.vista === k ? "btn-pri" : "btn-sec"}" onclick="S.su.vista='${k}';pintarSueldos()">${t}</button>`;
+  const deuda = [...su.res.values()].filter(r => r.saldo > 0);
+  const pendConf = su.movs.filter(m => m.pide_conformidad && !m.conforme_en && !m.anulado_en).length;
+  let cuerpo = su.vista === "cierre" ? sueldosCierreHTML() : su.vista === "recibos" ? sueldosRecibosHTML() : sueldosCuentaHTML();
+  $("empMain").innerHTML = `
+    <div class="flex flex-wrap gap-3 justify-between items-center mb-1">
+      <h3 class="text-xl font-bold">Sueldos</h3>
+      ${ed ? `<div class="flex gap-2 flex-wrap"><button class="btn btn-pri" onclick="ccNuevo()"><i class="fa-solid fa-plus"></i>Adelanto / movimiento</button>
+        <button class="btn btn-sec" onclick="recSubir()"><i class="fa-solid fa-file-arrow-up"></i>Subir recibos</button></div>` : ""}
+    </div>
+    <p class="text-sm text-slate-400 mb-4">Adelantos, préstamos y descuentos de cada empleado, y sus recibos de sueldo. El empleado ve todo en su <b>portal del celular</b>.</p>
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+      <div class="card p-3"><p class="text-xs text-slate-400">Deben en total</p><p class="text-lg font-bold">${fPesos(deuda.reduce((s, r) => s + r.saldo, 0))}</p></div>
+      <div class="card p-3"><p class="text-xs text-slate-400">Empleados con saldo</p><p class="text-lg font-bold">${deuda.length}</p></div>
+      <div class="card p-3"><p class="text-xs text-slate-400">Sin confirmar</p><p class="text-lg font-bold ${pendConf ? "text-amber-300" : ""}">${pendConf}</p></div>
+      <div class="card p-3"><p class="text-xs text-slate-400">Recibos de ${mesTxt(mesISO())}</p><p class="text-lg font-bold">${su.recibos.filter(r => r.periodo.slice(0, 7) === mesISO()).length}</p></div>
+    </div>
+    <div class="flex gap-2 flex-wrap mb-4">${chip("cuenta", "💰 Cuenta corriente")}${chip("cierre", "📅 Cierre del mes")}${chip("recibos", "📄 Recibos de sueldo")}</div>
+    ${cuerpo}`;
+}
+function sueldosCuentaHTML() {
+  const su = S.su, q = su.q.toLowerCase();
+  const filas = [...su.res.values()].filter(r => (r.c.estado === "Activa" || r.saldo !== 0) && (!q || r.c.nombre.toLowerCase().includes(q) || String(r.c.dni).includes(q)))
+    .sort((a, b) => b.saldo - a.saldo || a.c.nombre.localeCompare(b.c.nombre));
+  return `<div class="card p-4">
+    <div class="flex flex-wrap gap-2 justify-between items-center mb-3">
+      <input class="inp max-w-xs" placeholder="Buscar por nombre o DNI" value="${esc(su.q)}" oninput="S.su.q=this.value;clearTimeout(S._suq);S._suq=setTimeout(()=>{pintarSueldos();const i=document.querySelector('#empMain input');i&&(i.focus(),i.setSelectionRange(i.value.length,i.value.length))},250)">
+      <button class="btn btn-sm btn-sec" onclick="ccExportar()"><i class="fa-solid fa-file-excel"></i>Exportar</button>
+    </div>
+    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-slate-400 text-xs"><th class="py-2">Empleado</th><th>Saldo</th><th>Último movimiento</th><th></th></tr></thead><tbody>
+    ${filas.map(r => { const u = r.movs.find(m => !m.anulado_en); const pc = r.movs.filter(m => m.pide_conformidad && !m.conforme_en && !m.anulado_en).length;
+      return `<tr class="border-t border-slate-700 hover:bg-slate-800/50 cursor-pointer" onclick="ccDetalle('${r.c.id}')">
+        <td class="py-2"><b>${esc(r.c.nombre)}</b>${r.c.estado !== "Activa" ? ` <span class="badge bg-slate-600/40 text-slate-300">Baja</span>` : ""}<p class="text-xs text-slate-400">DNI ${esc(r.c.dni)}</p></td>
+        <td class="font-semibold whitespace-nowrap ${r.saldo > 0 ? "text-amber-300" : r.saldo < 0 ? "text-emerald-300" : "text-slate-500"}">${r.saldo === 0 ? "—" : fPesos(r.saldo)}${r.saldo < 0 ? `<p class="text-[11px] font-normal">a favor del empleado</p>` : ""}</td>
+        <td class="text-xs text-slate-400">${u ? `${fFecha(u.fecha + "T12:00:00")} · ${esc(CC_TIPOS[u.tipo][0])}` : "—"}${pc ? `<p class="text-amber-300">⏳ ${pc} sin confirmar</p>` : ""}</td>
+        <td class="text-right"><i class="fa-solid fa-chevron-right text-slate-500"></i></td></tr>`; }).join("") || `<tr><td colspan="4" class="py-6 text-center text-slate-400">No hay empleados para mostrar.</td></tr>`}
+    </tbody></table></div></div>`;
+}
+function ccDetalle(id) {
+  const r = S.su.res.get(id); if (!r) return;
+  const ed = puedeEditar("sueldos");
+  abrirModal(`<h3 class="text-lg font-bold">${esc(r.c.nombre)}</h3><p class="text-xs text-slate-400 mb-3">DNI ${esc(r.c.dni)}</p>
+    <div class="rounded-xl p-3 mb-3 ${r.saldo > 0 ? "bg-amber-500/10 border border-amber-500/30" : "bg-slate-900/60 border border-slate-700"}">
+      <p class="text-xs text-slate-400">${r.saldo >= 0 ? "Saldo que debe" : "Saldo a favor del empleado"}</p><p class="text-2xl font-bold">${fPesos(Math.abs(r.saldo))}</p>
+      ${ccCuotasFuturas(r.movs, mesISO()) > 0 ? `<p class="text-xs text-slate-400 mt-1">De eso, ${fPesos(ccCuotasFuturas(r.movs, mesISO()))} son cuotas de préstamo de los meses que vienen.</p>` : ""}</div>
+    ${ed ? `<button class="btn btn-pri w-full mb-3" onclick="ccNuevo('${id}')"><i class="fa-solid fa-plus"></i>Cargar movimiento</button>` : ""}
+    <div class="space-y-2">${r.movs.map(m => { const t = CC_TIPOS[m.tipo]; return `<div class="rounded-xl border border-slate-700 p-3 ${m.anulado_en ? "opacity-50" : ""}">
+      <div class="flex justify-between gap-2"><div><p class="text-sm font-semibold">${t[1]} ${esc(t[0])}${m.tipo === "prestamo" ? ` · ${m.cuotas} cuota${m.cuotas === 1 ? "" : "s"} desde ${esc(mesTxt(m.cuota_desde.slice(0, 7)))}` : ""}</p>
+        <p class="text-xs text-slate-400">${fFecha(m.fecha + "T12:00:00")}${m.concepto ? " · " + esc(m.concepto) : ""} · cargó ${esc(m.creado_por)}</p></div>
+        <p class="font-bold whitespace-nowrap ${m.monto > 0 ? "text-amber-300" : "text-emerald-300"} ${m.anulado_en ? "line-through" : ""}">${m.monto > 0 ? "" : "−"}${fPesos(Math.abs(m.monto))}</p></div>
+      ${m.anulado_en ? `<p class="text-xs text-red-300 mt-1">Anulado por ${esc(m.anulado_por)}: ${esc(m.anulado_motivo)}</p>`
+        : `<div class="flex justify-between items-center mt-1">${m.pide_conformidad ? (m.conforme_en ? `<span class="text-xs text-emerald-300">✔ Confirmó el ${fFecha(m.conforme_en)}</span>` : `<span class="text-xs text-amber-300">⏳ Falta que lo confirme en su portal</span>`) : "<span></span>"}
+          ${ed ? `<button class="text-xs text-red-300 hover:underline" onclick="ccAnular(${m.id},'${id}')">Anular</button>` : ""}</div>`}</div>`; }).join("") || `<p class="text-sm text-slate-400 text-center py-4">Sin movimientos.</p>`}</div>`);
+}
+function ccNuevo(colId = "") {
+  const activos = S.su.colabs.filter(c => c.estado === "Activa" || c.id === colId);
+  abrirModal(`<h3 class="text-lg font-bold mb-3">Cargar movimiento</h3>
+    <div class="space-y-3">
+      <div><label class="lbl">Empleado</label><select id="ccCol" class="inp"><option value="">Elegí…</option>${activos.map(c => `<option value="${c.id}" ${c.id === colId ? "selected" : ""}>${esc(c.nombre)} · DNI ${esc(c.dni)}</option>`).join("")}</select></div>
+      <div><label class="lbl">Tipo</label><select id="ccTipo" class="inp" onchange="ccTipoCambio()">${Object.entries(CC_TIPOS).map(([k, t]) => `<option value="${k}">${t[1]} ${t[0]}</option>`).join("")}</select></div>
+      <div class="grid grid-cols-2 gap-3"><div><label class="lbl">Monto ($)</label><input id="ccMonto" class="inp" inputmode="decimal" placeholder="50000" oninput="ccTipoCambio()"></div>
+        <div><label class="lbl">Fecha</label><input id="ccFecha" type="date" class="inp" value="${hoyISO()}"></div></div>
+      <div id="ccPres" class="grid grid-cols-2 gap-3 hidden"><div><label class="lbl">Cuotas</label><input id="ccCuotas" type="number" min="1" max="48" class="inp" value="3" oninput="ccTipoCambio()"></div>
+        <div><label class="lbl">Primera cuota en</label><input id="ccDesde" type="month" class="inp" value="${mesISO()}"></div><p id="ccCuotaTxt" class="col-span-2 text-xs text-slate-400"></p></div>
+      <div><label class="lbl">Concepto (opcional)</label><input id="ccConc" class="inp" maxlength="200" placeholder="Ej.: adelanto quincena, casco roto"></div>
+      <label id="ccConfBox" class="flex items-start gap-2 text-sm cursor-pointer"><input type="checkbox" id="ccConf" class="w-4 h-4 mt-0.5" checked><span>Pedirle al empleado que <b>confirme en su portal</b> que lo recibió.</span></label>
+      <p id="ccErr" class="text-sm text-red-400"></p>
+      <button class="btn btn-pri w-full" onclick="ccGuardar()"><i class="fa-solid fa-check"></i>Guardar</button>
+    </div>`);
+  ccTipoCambio();
+}
+const ccNum = v => Number(String(v || "").replace(/\./g, "").replace(",", "."));
+function ccTipoCambio() {
+  const t = $("ccTipo").value, pres = t === "prestamo";
+  $("ccPres").classList.toggle("hidden", !pres);
+  $("ccConfBox").classList.toggle("hidden", CC_TIPOS[t][2] < 0);
+  if (pres) { const m = ccNum($("ccMonto").value), n = +$("ccCuotas").value || 0; $("ccCuotaTxt").textContent = m > 0 && n > 0 ? `${n} cuota${n === 1 ? "" : "s"} de ${fPesos(m / n)} que se descuentan del sueldo.` : ""; }
+}
+async function ccGuardar() {
+  const col = $("ccCol").value, tipo = $("ccTipo").value, monto = ccNum($("ccMonto").value);
+  if (!col) return $("ccErr").textContent = "Elegí el empleado.";
+  if (!(monto > 0)) return $("ccErr").textContent = "Escribí el monto (solo números).";
+  try {
+    await rpc("rl_cc_cargar", { p_colab: col, p_tipo: tipo, p_monto: monto, p_fecha: $("ccFecha").value, p_concepto: $("ccConc").value,
+      p_cuotas: tipo === "prestamo" ? +$("ccCuotas").value : null, p_cuota_desde: tipo === "prestamo" ? $("ccDesde").value + "-01" : null,
+      p_pide_conformidad: CC_TIPOS[tipo][2] > 0 && $("ccConf").checked });
+    cerrarModal(); toast("Movimiento guardado"); await sueldosCargar(); pintarSueldos(); ccDetalle(col);
+  } catch (e) { $("ccErr").textContent = errTxt(e); }
+}
+async function ccAnular(id, colId) {
+  const motivo = prompt("¿Por qué se anula este movimiento? (queda registrado)");
+  if (motivo === null) return;
+  try { await rpc("rl_cc_anular", { p_id: id, p_motivo: motivo }); toast("Movimiento anulado"); await sueldosCargar(); pintarSueldos(); ccDetalle(colId); }
+  catch (e) { toast(errTxt(e), "error"); }
+}
+// Cierre del mes: lo sugerido = saldo menos las cuotas de préstamo de los meses siguientes.
+function ccSugeridos(mes) {
+  return [...S.su.res.values()].map(r => {
+    const yaDesc = r.movs.some(m => !m.anulado_en && m.tipo === "descontado" && m.periodo && m.periodo.slice(0, 7) === mes && m.concepto.startsWith("Descontado en el sueldo de"));
+    const fut = ccCuotasFuturas(r.movs, mes);
+    return { r, yaDesc, fut, sug: Math.max(0, Math.round((r.saldo - fut) * 100) / 100) };
+  }).filter(x => x.r.saldo > 0 || x.yaDesc).sort((a, b) => a.r.c.nombre.localeCompare(b.r.c.nombre));
+}
+function sueldosCierreHTML() {
+  const mes = S.su.mes, filas = ccSugeridos(mes), ed = puedeEditar("sueldos");
+  const pend = filas.filter(x => !x.yaDesc && x.sug > 0);
+  return `<div class="card p-4">
+    <div class="flex flex-wrap gap-3 justify-between items-end mb-3">
+      <div><label class="lbl">Mes de sueldo</label><input type="month" class="inp" value="${mes}" onchange="S.su.mes=this.value;pintarSueldos()"></div>
+      <div class="flex gap-2"><button class="btn btn-sm btn-sec" onclick="ccExportarCierre()"><i class="fa-solid fa-file-excel"></i>Excel para el contador</button>
+        ${ed && pend.length ? `<button class="btn btn-sm btn-pri" onclick="ccAplicarMes()"><i class="fa-solid fa-check-double"></i>Aplicar descuentos</button>` : ""}</div>
+    </div>
+    <p class="text-sm text-slate-400 mb-3">Lo que hay que descontar del sueldo de <b>${mesTxt(mes)}</b>: todo el saldo, menos las cuotas de préstamos que vencen después. Podés cambiar el monto antes de aplicar. Al aplicar, queda registrado y el saldo baja.</p>
+    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-slate-400 text-xs"><th class="py-2">Empleado</th><th>Saldo</th><th>Cuotas futuras</th><th>A descontar</th></tr></thead><tbody>
+    ${filas.map(x => `<tr class="border-t border-slate-700"><td class="py-2"><b>${esc(x.r.c.nombre)}</b><p class="text-xs text-slate-400">DNI ${esc(x.r.c.dni)}</p></td>
+      <td class="whitespace-nowrap">${fPesos(x.r.saldo)}</td><td class="whitespace-nowrap text-slate-400">${x.fut > 0 ? fPesos(x.fut) : "—"}</td>
+      <td>${x.yaDesc ? `<span class="badge bg-emerald-500/15 text-emerald-300">✔ Ya aplicado</span>` : ed ? `<input class="inp max-w-[9rem] cc-desc" data-col="${x.r.c.id}" inputmode="decimal" value="${x.sug.toFixed(2).replace(".", ",")}">` : fPesos(x.sug)}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="py-6 text-center text-slate-400">Nadie tiene saldo para descontar este mes.</td></tr>`}
+    </tbody></table></div>
+    ${pend.length ? `<p class="text-sm mt-3">Total a descontar: <b>${fPesos(pend.reduce((s, x) => s + x.sug, 0))}</b></p>` : ""}</div>`;
+}
+async function ccAplicarMes() {
+  const items = [...document.querySelectorAll(".cc-desc")].map(i => ({ colaborador_id: i.dataset.col, monto: ccNum(i.value) })).filter(i => i.monto > 0);
+  if (!items.length) return toast("No hay montos para aplicar", "error");
+  const total = items.reduce((s, i) => s + i.monto, 0);
+  if (!confirm(`¿Registrar el descuento en el sueldo de ${mesTxt(S.su.mes)} para ${items.length} empleado${items.length === 1 ? "" : "s"}, por ${fPesos(total)} en total?`)) return;
+  try { const n = await rpc("rl_cc_aplicar_mes", { p_periodo: S.su.mes + "-01", p_items: items }); toast(`Descuentos aplicados a ${n} empleado${n === 1 ? "" : "s"}`); await sueldosCargar(); pintarSueldos(); }
+  catch (e) { toast(errTxt(e), "error"); }
+}
+async function ccExportar() {
+  try { await cargarXLSX(); } catch (e) { return toast(errTxt(e), "error"); }
+  const filas = S.su.movs.map(m => { const c = S.su.colabs.find(x => x.id === m.colaborador_id) || {};
+    return { Empleado: c.nombre, DNI: c.dni, Fecha: m.fecha, Tipo: CC_TIPOS[m.tipo][0], Concepto: m.concepto, Monto: Number(m.monto), Cuotas: m.cuotas || "",
+      "Confirmó": m.pide_conformidad ? (m.conforme_en ? fFecha(m.conforme_en) : "Pendiente") : "", "Cargó": m.creado_por, Anulado: m.anulado_en ? `Sí: ${m.anulado_motivo}` : "" }; });
+  const saldos = [...S.su.res.values()].filter(r => r.saldo !== 0).map(r => ({ Empleado: r.c.nombre, DNI: r.c.dni, Saldo: r.saldo }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(saldos.length ? saldos : [{ Empleado: "Sin saldos" }]), "Saldos");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.length ? filas : [{ Empleado: "Sin movimientos" }]), "Movimientos");
+  XLSX.writeFile(wb, `Cuenta_corriente_${hoyISO()}.xlsx`);
+}
+async function ccExportarCierre() {
+  try { await cargarXLSX(); } catch (e) { return toast(errTxt(e), "error"); }
+  const mes = S.su.mes;
+  const vals = new Map([...document.querySelectorAll(".cc-desc")].map(i => [i.dataset.col, ccNum(i.value)]));
+  const filas = ccSugeridos(mes).map(x => {
+    const ap = x.r.movs.find(m => !m.anulado_en && m.tipo === "descontado" && m.periodo && m.periodo.slice(0, 7) === mes && m.concepto.startsWith("Descontado en el sueldo de"));
+    return { Empleado: x.r.c.nombre, DNI: x.r.c.dni, "A descontar": ap ? -Number(ap.monto) : (vals.get(x.r.c.id) ?? x.sug), Estado: ap ? "Aplicado" : "Pendiente", "Saldo actual": x.r.saldo, "Cuotas futuras": Math.round(x.fut * 100) / 100 };
+  });
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(filas.length ? filas : [{ Empleado: "Nadie tiene saldo" }]), "Descuentos " + mes);
+  XLSX.writeFile(wb, `Descuentos_sueldo_${mes}.xlsx`);
+}
+// ---- Recibos ----
+function sueldosRecibosHTML() {
+  const su = S.su, mes = su.mesRec, ed = puedeEditar("sueldos");
+  const lista = su.recibos.filter(r => r.periodo.slice(0, 7) === mes);
+  const conRecibo = new Set(lista.map(r => r.colaborador_id));
+  const faltan = su.colabs.filter(c => c.estado === "Activa" && !conRecibo.has(c.id));
+  const nom = id => (su.colabs.find(c => c.id === id) || {}).nombre || "—";
+  return `<div class="card p-4">
+    <div class="flex flex-wrap gap-3 justify-between items-end mb-3">
+      <div><label class="lbl">Mes</label><input type="month" class="inp" value="${mes}" onchange="S.su.mesRec=this.value;pintarSueldos()"></div>
+      <p class="text-sm text-slate-400">${lista.length} recibo${lista.length === 1 ? "" : "s"} · ${lista.filter(r => r.visto_en).length} visto${lista.filter(r => r.visto_en).length === 1 ? "" : "s"} · ${lista.filter(r => r.conforme_en).length} conforme</p>
+    </div>
+    <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-slate-400 text-xs"><th class="py-2">Empleado</th><th>Archivo</th><th>Estado</th><th></th></tr></thead><tbody>
+    ${lista.sort((a, b) => nom(a.colaborador_id).localeCompare(nom(b.colaborador_id))).map(r => `<tr class="border-t border-slate-700"><td class="py-2"><b>${esc(nom(r.colaborador_id))}</b></td>
+      <td class="text-xs text-slate-400">${esc(r.nombre_archivo)}<br>${fFecha(r.subido)} · ${esc(r.subido_por)}</td>
+      <td class="text-xs">${r.conforme_en ? `<span class="text-emerald-300">✔ Conforme ${fFecha(r.conforme_en)}</span>` : r.visto_en ? `<span class="text-sky-300">👁 Lo vio ${fFecha(r.visto_en)}</span>` : `<span class="text-amber-300">⏳ Sin ver</span>`}</td>
+      <td class="text-right whitespace-nowrap"><button class="btn btn-sm btn-sec" onclick="recVer(${r.id})"><i class="fa-solid fa-eye"></i></button>
+        ${ed ? `<button class="btn btn-sm btn-sec" onclick="recBorrar(${r.id})"><i class="fa-solid fa-trash"></i></button>` : ""}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="py-6 text-center text-slate-400">Todavía no hay recibos de ${mesTxt(mes)}.${ed ? ` Tocá <b>Subir recibos</b>.` : ""}</td></tr>`}
+    </tbody></table></div>
+    ${lista.length && faltan.length ? `<details class="mt-3 text-sm"><summary class="cursor-pointer text-amber-300">${faltan.length} empleado${faltan.length === 1 ? "" : "s"} activo${faltan.length === 1 ? "" : "s"} sin recibo este mes</summary><p class="text-slate-400 mt-2">${faltan.map(c => esc(c.nombre)).join(", ")}</p></details>` : ""}
+  </div>`;
+}
+function pdfBlob(dataUrl) {
+  const b = atob(dataUrl.split(",")[1]); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return new Blob([u], { type: "application/pdf" });
+}
+function abrirPdf(dataUrl, nombre) {
+  const url = URL.createObjectURL(pdfBlob(dataUrl));
+  const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.rel = "noopener";
+  if (/iPhone|iPad|Android/i.test(navigator.userAgent)) a.download = nombre || "recibo.pdf";
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+async function recVer(id) {
+  try { const r = S.su.recibos.find(x => x.id === id); abrirPdf(await rpc("rl_recibo_pdf", { p_id: id }), r?.nombre_archivo); } catch (e) { toast(errTxt(e), "error"); }
+}
+async function recBorrar(id) {
+  if (!confirm("¿Borrar este recibo? El empleado deja de verlo en su portal.")) return;
+  try { await rpc("rl_recibo_borrar", { p_id: id }); toast("Recibo borrado"); await sueldosCargar(); pintarSueldos(); } catch (e) { toast(errTxt(e), "error"); }
+}
+// Busca el empleado por el DNI que tenga el nombre del archivo (7 u 8 dígitos seguidos, con o sin puntos).
+function recAdivinar(nombreArchivo) {
+  const limpio = nombreArchivo.replace(/(\d)\.(?=\d{3}\b)/g, "$1");
+  for (const d of limpio.match(/\d{7,8}/g) || []) { const c = S.su.colabs.find(x => String(x.dni) === d); if (c) return c.id; }
+  const n = nombreArchivo.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z]+/g, " ");
+  const cand = S.su.colabs.filter(c => { const p = c.nombre.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").split(/\s+/).filter(x => x.length > 2); return p.length >= 2 && p.slice(0, 2).every(w => n.includes(w)); });
+  return cand.length === 1 ? cand[0].id : "";
+}
+function recSubir() {
+  S.recArch = [];
+  abrirModal(`<h3 class="text-lg font-bold mb-1">Subir recibos de sueldo</h3>
+    <p class="text-sm text-slate-400 mb-3">Elegí los PDF (uno por empleado, hasta 3 MB cada uno). Si el nombre del archivo tiene el <b>DNI</b> (ej.: <span class="font-mono">20123456_nov.pdf</span>) se asigna solo.</p>
+    <div class="space-y-3">
+      <div><label class="lbl">Mes del recibo</label><input id="recMes" type="month" class="inp" value="${S.su.mesRec}"></div>
+      <input id="recFiles" type="file" accept="application/pdf,.pdf" multiple class="inp" onchange="recElegidos(this.files)">
+      <div id="recLista"></div>
+      <p id="recErr" class="text-sm text-red-400"></p>
+      <button id="recBtn" class="btn btn-pri w-full hidden" onclick="recEnviar()"><i class="fa-solid fa-upload"></i>Subir</button>
+    </div>`);
+}
+function recElegidos(files) {
+  S.recArch = [...files].map(f => ({ f, col: recAdivinar(f.name), estado: "" }));
+  recPintarLista();
+}
+function recPintarLista() {
+  const ops = S.su.colabs.filter(c => c.estado === "Activa");
+  $("recLista").innerHTML = S.recArch.length ? `<div class="space-y-2 max-h-72 overflow-y-auto">${S.recArch.map((a, i) => `<div class="rounded-lg border ${a.col ? "border-slate-700" : "border-amber-500/50"} p-2">
+      <p class="text-xs font-mono truncate">${esc(a.f.name)} <span class="text-slate-400">(${Math.round(a.f.size / 1024)} KB)</span> ${a.estado}</p>
+      <select class="inp mt-1 text-sm" onchange="S.recArch[${i}].col=this.value;recPintarLista()"><option value="">¿De quién es?</option>${ops.map(c => `<option value="${c.id}" ${c.id === a.col ? "selected" : ""}>${esc(c.nombre)} · ${esc(c.dni)}</option>`).join("")}</select></div>`).join("")}</div>
+    <p class="text-xs text-slate-400 mt-2">${S.recArch.filter(a => a.col).length} de ${S.recArch.length} asignados.</p>` : "";
+  $("recBtn").classList.toggle("hidden", !S.recArch.some(a => a.col && !a.ok));
+}
+const leerDataURL = f => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error("No se pudo leer el archivo")); r.readAsDataURL(f); });
+async function recEnviar() {
+  const mes = $("recMes").value; if (!mes) return $("recErr").textContent = "Elegí el mes.";
+  $("recBtn").disabled = true; $("recErr").textContent = "";
+  let ok = 0, mal = 0;
+  for (const a of S.recArch) {
+    if (!a.col || a.ok) continue;
+    a.estado = "⏳"; recPintarLista();
+    try {
+      if (a.f.size > 3 * 1024 * 1024) throw new Error("Muy grande (máx. 3 MB)");
+      let data = await leerDataURL(a.f);
+      data = data.replace(/^data:[^;]*;/, "data:application/pdf;");
+      if (!/\.pdf$/i.test(a.f.name) && a.f.type !== "application/pdf") throw new Error("No es PDF");
+      await rpc("rl_recibo_subir", { p_colab: a.col, p_periodo: mes + "-01", p_nombre: a.f.name, p_pdf: data });
+      a.ok = true; a.estado = "✅"; ok++;
+    } catch (e) { a.estado = "❌ " + esc(errTxt(e)); mal++; }
+    recPintarLista();
+  }
+  $("recBtn").disabled = false;
+  S.su.mesRec = mes; await sueldosCargar(); pintarSueldos();
+  if (!mal) { cerrarModal(); toast(`${ok} recibo${ok === 1 ? "" : "s"} subido${ok === 1 ? "" : "s"}`); }
+  else $("recErr").textContent = `Se subieron ${ok}. ${mal} con error: revisalos en la lista.`;
+}
+
 const PT = { get dni() { try { return localStorage.getItem("rl_portal_dni") || ""; } catch { return ""; } },
   set dni(v) { try { v ? localStorage.setItem("rl_portal_dni", v) : localStorage.removeItem("rl_portal_dni"); } catch {} },
   get emp() { try { return localStorage.getItem("rl_portal_emp") || ""; } catch { return ""; } },
@@ -1983,7 +2273,7 @@ function portalMarco(cuerpo, conMenu = true) {
       ${PT.datos.aniv_hoy ? `<div class="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-sm text-emerald-200 mt-3">🎉 Hoy cumplís <b>${PT.datos.aniv_hoy} año${PT.datos.aniv_hoy === 1 ? "" : "s"}</b> en ${esc(PT.datos.empresa)}. ¡Gracias!</div>` : ""}</div>` : ""}
     <div class="flex-grow px-4 pb-24">${cuerpo}</div>
     ${conMenu ? `<nav class="fixed bottom-0 left-0 right-0 bg-slate-800 border-t border-slate-700"><div class="max-w-md mx-auto flex">
-      ${item("inicio", "fa-bullhorn", "Comunicados", sinLeer)}${item("pedidos", "fa-umbrella-beach", "Pedidos")}${item("fichajes", "fa-clock", "Mis fichajes")}${item("salir", "fa-right-from-bracket", "Salir")}
+      ${item("inicio", "fa-bullhorn", "Comunicados", sinLeer)}${item("pedidos", "fa-umbrella-beach", "Pedidos")}${item("fichajes", "fa-clock", "Mis fichajes")}${item("sueldo", "fa-wallet", "Mi sueldo", PT.datos?.sueldo_pend || 0)}${item("salir", "fa-right-from-bracket", "Salir")}
     </div></nav>` : ""}</div>`;
 }
 async function renderPortal() {
@@ -2031,8 +2321,50 @@ function portalIr(v) {
   PT.vista = v;
   if (v === "pedidos") return portalPedidos();
   if (v === "fichajes") return portalFichajes();
+  if (v === "sueldo") return portalSueldo();
   portalComunicados();
 }
+// Portal: "Mi sueldo" (saldo, adelantos para confirmar y recibos).
+async function portalSueldo() {
+  portalMarco(cargando());
+  try { PT.sueldo = await rpc("rl_portal_sueldos", { p_dni: PT.dni, p_dispositivo: idDispositivo(), p_empresa: PT.emp }); }
+  catch (e) { return portalMarco(`<p class="text-red-400 text-sm">${esc(errTxt(e))}</p>`); }
+  if (PT.vista !== "sueldo") return;
+  const s = PT.sueldo, saldo = Number(s.saldo);
+  const pend = s.movimientos.filter(m => m.pide_conformidad && !m.conforme_en);
+  const recNuevos = s.recibos.filter(r => !r.conforme_en);
+  portalMarco(`
+    <div class="card p-4 mb-4 ${saldo > 0 ? "border-amber-500/40" : ""}">
+      <p class="text-xs text-slate-400">${saldo > 0 ? "Adelantos y descuentos pendientes" : saldo < 0 ? "Saldo a tu favor" : "Tu cuenta"}</p>
+      <p class="text-3xl font-bold">${saldo === 0 ? "Al día ✔" : fPesos(Math.abs(saldo))}</p>
+      ${saldo > 0 ? `<p class="text-xs text-slate-400 mt-1">Se descuenta de tu sueldo según lo acordado con la empresa.</p>` : ""}
+    </div>
+    ${pend.length ? `<h2 class="font-bold mb-2">Para confirmar</h2><div class="space-y-2 mb-4">${pend.map(m => `<div class="card p-3 border-amber-500/50">
+      <p class="font-semibold">${CC_TIPOS[m.tipo][1]} ${esc(CC_TIPOS[m.tipo][0])} · ${fPesos(m.monto)}</p>
+      <p class="text-xs text-slate-400">${fFecha(m.fecha + "T12:00:00")}${m.concepto ? " · " + esc(m.concepto) : ""}${m.tipo === "prestamo" ? ` · ${m.cuotas} cuota${m.cuotas === 1 ? "" : "s"} de ${fPesos(m.monto / m.cuotas)}` : ""}</p>
+      <button class="btn btn-pri w-full mt-2" onclick="portalConforme('movimiento', ${m.id})"><i class="fa-solid fa-check"></i>Confirmo que lo recibí</button></div>`).join("")}</div>` : ""}
+    <h2 class="font-bold mb-2">Recibos de sueldo ${recNuevos.length ? `<span class="badge bg-amber-500/15 text-amber-300">${recNuevos.length} sin confirmar</span>` : ""}</h2>
+    <div class="space-y-2 mb-5">${s.recibos.map(r => `<div class="card p-3 ${r.conforme_en ? "" : "border-amber-500/50"}">
+      <div class="flex justify-between items-center gap-2"><div><p class="font-semibold capitalize">${esc(mesTxt(r.periodo.slice(0, 7)))}</p><p class="text-xs text-slate-400 truncate">${esc(r.nombre)}</p></div>
+        <button class="btn btn-sm btn-sec shrink-0" onclick="portalVerRecibo(${r.id})"><i class="fa-solid fa-file-pdf"></i>Ver</button></div>
+      ${r.conforme_en ? `<p class="text-xs text-emerald-300 mt-2">✔ Recibido conforme el ${fFecha(r.conforme_en)}</p>`
+        : `<button class="btn btn-pri w-full mt-2" onclick="portalConforme('recibo', ${r.id})"><i class="fa-solid fa-check"></i>Recibí conforme</button>`}</div>`).join("")
+      || `<p class="text-sm text-slate-400">Todavía no hay recibos cargados.</p>`}</div>
+    <h2 class="font-bold mb-2">Movimientos</h2>
+    <div class="card divide-y divide-slate-700">${s.movimientos.map(m => `<div class="p-3 flex justify-between gap-2">
+      <div><p class="text-sm">${CC_TIPOS[m.tipo][1]} ${esc(CC_TIPOS[m.tipo][0])}</p><p class="text-xs text-slate-400">${fFecha(m.fecha + "T12:00:00")}${m.concepto ? " · " + esc(m.concepto) : ""}</p></div>
+      <p class="font-semibold whitespace-nowrap ${m.monto > 0 ? "text-amber-300" : "text-emerald-300"}">${m.monto > 0 ? "" : "−"}${fPesos(Math.abs(m.monto))}</p></div>`).join("")
+      || `<p class="p-3 text-sm text-slate-400">Sin movimientos.</p>`}</div>`);
+}
+async function portalVerRecibo(id) {
+  try { const r = PT.sueldo.recibos.find(x => x.id === id); abrirPdf(await rpc("rl_portal_recibo", { p_dni: PT.dni, p_dispositivo: idDispositivo(), p_empresa: PT.emp, p_id: id }), r?.nombre); }
+  catch (e) { toast(errTxt(e), "error"); }
+}
+async function portalConforme(que, id) {
+  try { await rpc("rl_portal_conforme", { p_dni: PT.dni, p_dispositivo: idDispositivo(), p_empresa: PT.emp, p_que: que, p_id: id }); toast("¡Listo, gracias!"); portalSueldo(); }
+  catch (e) { toast(errTxt(e), "error"); }
+}
+
 function portalComunicados() {
   const cs = PT.datos.comunicados;
   const pend = cs.filter(c => !c.leido_at || (c.pide_confirmacion && !c.comprendido_at)).length;
