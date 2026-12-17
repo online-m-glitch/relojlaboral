@@ -30,6 +30,19 @@
   .tbl th { text-align:left; font-size:.7rem; text-transform:uppercase; color:var(--gris); font-weight:600; padding:.6rem .75rem; border-bottom:1px solid var(--borde); white-space:nowrap; }
   .tbl td { padding:.6rem .75rem; border-bottom:1px solid var(--borde2); }
   .tbl tr:hover td { background:var(--suave); }
+  /* Celular: sin desplazamiento horizontal de la página; tablas con su propio scroll; modales que entran en la pantalla */
+  html, body { overflow-x:clip; }
+  #modal > div { min-width:0; }
+  #modal .grid > *, #empMain .grid > * { min-width:0; }
+  .tbl-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  @media (max-width: 767px) {
+    #empMain .flex.gap-2:not(.flex-col), #empMain .flex.gap-3:not(.flex-col) { flex-wrap:wrap; }
+    #empMain .inp[class*="!w-"] { width:100% !important; flex:1 1 100%; }
+    .inp, #modal input, #modal select, #modal textarea { font-size:16px; }
+    #modal { padding:.5rem; align-items:flex-end; }
+    #modal > div { max-height:92vh; padding:1.1rem; }
+    #menuLat { box-shadow: 0 0 40px rgba(0,0,0,.25); }
+  }
   .nav-item { display:flex; align-items:center; gap:.7rem; width:100%; padding:.6rem .8rem; border-radius:.7rem; font-size:.875rem; color:var(--tinta2); }
   .nav-item:hover { background:#E7F0EA; } .nav-item.act { background:var(--menta); color:var(--pino); font-weight:600; }
   .badge { display:inline-block; padding:.15rem .55rem; border-radius:999px; font-size:.7rem; font-weight:600; }
@@ -335,7 +348,7 @@ function toast(msg, tipo = "ok") {
 }
 function abrirModal(html, { fijo = false } = {}) {
   const m = $("modal");
-  m.innerHTML = `<div class="card w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 shadow-2xl relative">
+  m.innerHTML = `<div class="card w-full max-w-lg max-h-[90vh] overflow-y-auto overflow-x-hidden p-6 shadow-2xl relative">
     ${fijo ? "" : `<button onclick="cerrarModal()" class="absolute top-3 right-4 text-slate-400 hover:text-white text-xl" aria-label="Cerrar">✕</button>`}${html}</div>`;
   m.dataset.fijo = fijo ? "1" : ""; m.classList.remove("hidden"); m.classList.add("flex");
   setTimeout(() => m.querySelector("input,select")?.focus(), 30);
@@ -930,19 +943,45 @@ function irTab(k) {
   if (!t) return;
   if (t[3] && !esFull()) return upsell(t[1]);
   if (k === "ayuda" && S.tab !== "ayuda") { S.ayudaQ = ""; S.ayudaCat = AYUDA_TAB_CAT[S.tab] || "inicio"; }
-  S.tab = k; renderEmpresa();
+  S.tab = k; document.body.style.overflow = ""; renderEmpresa(); window.scrollTo(0, 0);
+}
+// Menú lateral en el celular: se abre con el botón ☰ y se cierra al elegir una sección o tocar afuera.
+function menuMovil(abrir) {
+  const m = $("menuLat"), f = $("menuFondo"); if (!m) return;
+  m.classList.toggle("-translate-x-full", !abrir); f.classList.toggle("hidden", !abrir);
+  document.body.style.overflow = abrir ? "hidden" : "";
+}
+// Toda tabla ancha queda dentro de un contenedor con scroll propio, así la página no se corre de costado en el celular.
+function envolverTablas(raiz) {
+  raiz.querySelectorAll("table").forEach(t => {
+    const p = t.parentElement;
+    if (!p || p.classList.contains("tbl-scroll") || t.closest(".overflow-x-auto, .overflow-auto, .tbl-scroll")) return;
+    const w = document.createElement("div"); w.className = "tbl-scroll"; p.insertBefore(w, t); w.appendChild(t);
+  });
+}
+function vigilarTablas(raiz) {
+  if (!raiz) return;
+  envolverTablas(raiz);
+  new MutationObserver(() => envolverTablas(raiz)).observe(raiz, { childList: true, subtree: true });
 }
 function renderEmpresa() {
   const esSuper = S.perfil.rol === "superadmin";
+  const tabAct = tabsVisibles().find(t => t[0] === S.tab) || ["", "Panel", "fa-chart-line"];
   $("app").innerHTML = `
+  <div class="md:hidden sticky top-0 z-30 bg-slate-800 border-b border-slate-700 px-3 py-2 flex items-center gap-3 shadow-sm">
+    <button class="btn btn-sec !px-3 !py-2.5" onclick="menuMovil(true)" aria-label="Abrir menú"><i class="fa-solid fa-bars text-lg"></i></button>
+    <div class="min-w-0 flex-1"><p class="font-bold text-[15px] text-white truncate"><i class="fa-solid ${tabAct[2]} text-emerald-700 mr-1"></i>${esc(tabAct[1])}</p><p class="text-xs text-slate-400 truncate">${esc(S.empresa.nombre)}</p></div>
+  </div>
+  <div id="menuFondo" class="md:hidden fixed inset-0 bg-black/40 z-40 hidden" onclick="menuMovil(false)"></div>
   <div class="flex flex-col md:flex-row flex-grow">
-    <aside class="w-full md:w-64 bg-slate-800 border-b md:border-b-0 md:border-r border-slate-700 p-4 flex flex-col">
+    <aside id="menuLat" class="fixed md:static inset-y-0 left-0 z-50 md:z-auto w-72 max-w-[85vw] md:w-64 -translate-x-full md:translate-x-0 transition-transform duration-200 overflow-y-auto md:overflow-visible bg-slate-800 md:border-r border-slate-700 p-4 flex flex-col">
+      <button class="md:hidden self-end -mt-1 -mr-1 mb-2 w-9 h-9 rounded-lg text-slate-400 hover:bg-slate-700" onclick="menuMovil(false)" aria-label="Cerrar menú"><i class="fa-solid fa-xmark text-lg"></i></button>
       ${esSuper ? `<button onclick="salirEmpresa()" class="btn btn-sm btn-sec mb-3 w-full"><i class="fa-solid fa-arrow-left"></i>Volver a superadmin</button>` : ""}
       <div class="flex items-center gap-3 mb-5">
         <div class="w-10 h-10 rounded-xl bg-indigo-600/20 text-indigo-300 flex items-center justify-center"><i class="fa-solid fa-building"></i></div>
         <div class="min-w-0"><h3 class="font-bold text-sm text-white truncate">${esc(S.empresa.nombre)}</h3><p class="text-xs text-slate-400 truncate">${esc(S.user.email)}</p>${esAdmin() ? "" : `<span class="badge bg-indigo-500/15 text-indigo-200 mt-1">Encargado</span>`}</div>
       </div>
-      <nav class="flex md:flex-col gap-1 overflow-x-auto">
+      <nav class="flex flex-col gap-1">
         ${tabsVisibles().map(([k, t, ic, full]) => `<button class="nav-item ${S.tab === k ? "act" : ""} shrink-0" onclick="irTab('${k}')"><i class="fa-solid ${ic} w-4"></i>${t}${full && !esFull() ? `<i class="fa-solid fa-lock text-[10px] text-slate-500 ml-auto"></i>` : ""}</button>`).join("")}
       </nav>
       <div class="mt-4 text-xs">${S.empresa.plan === "demo"
@@ -950,18 +989,15 @@ function renderEmpresa() {
         : regaloActivo(S.empresa) ? `<button class="w-full text-left rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3 text-emerald-200" onclick="upsell('La versión Full')"><b>Full de regalo</b><br>${diasRegalo(S.empresa) <= 0 ? "Termina hoy" : `Te quedan ${diasRegalo(S.empresa)} día${diasRegalo(S.empresa) === 1 ? "" : "s"}`} (hasta el ${fFecha(S.empresa.full_hasta + "T12:00:00")}). Después seguís en Standard.<br><span class="text-emerald-300">Quedarme con la Full →</span></button>`
         : S.empresa.plan === "standard" ? `<button class="w-full text-left rounded-xl bg-slate-900/60 border border-slate-700 p-3 text-slate-300 hover:border-indigo-500" onclick="upsell('La versión Full')">Plan <b>Standard</b><br><span class="text-indigo-300">Ver qué suma la versión Full →</span></button>`
         : `<div class="rounded-xl bg-indigo-500/10 border border-indigo-500/30 p-3 text-indigo-200">Plan <b>Full</b></div>`}</div>
-      <div class="mt-auto pt-4 space-y-2 hidden md:block">
+      <div class="mt-auto pt-4 space-y-2">
         <button onclick="abrirCambioClave(false)" class="w-full btn btn-sm btn-sec"><i class="fa-solid fa-key"></i>Cambiar mi clave</button>
         <button onclick="logout()" class="w-full btn btn-sm btn-sec"><i class="fa-solid fa-right-from-bracket"></i>Cerrar sesión</button>
-      </div>
-      <div class="flex gap-2 pt-3 md:hidden">
-        <button onclick="abrirCambioClave(false)" class="btn btn-sm btn-sec flex-1"><i class="fa-solid fa-key"></i>Clave</button>
-        <button onclick="logout()" class="btn btn-sm btn-sec flex-1"><i class="fa-solid fa-right-from-bracket"></i>Salir</button>
       </div>
     </aside>
     <main id="empMain" class="flex-grow p-4 md:p-6 bg-slate-900 min-w-0">${cargando()}</main>
   </div>`;
   clearInterval(S._refresco);
+  vigilarTablas($("empMain"));
   const vis = tabsVisibles().filter(t => !(t[3] && !esFull()));
   if (!vis.some(t => t[4] !== "*") && S.tab !== "ayuda") { $("empMain").innerHTML = `<div class="card p-8 max-w-md mx-auto text-center mt-10"><i class="fa-solid fa-lock text-3xl text-slate-400"></i>
     <h3 class="text-lg font-bold mt-3">Todavía no tenés secciones habilitadas</h3><p class="text-sm text-slate-400 mt-2">Pedile al administrador de tu empresa que te dé acceso.</p></div>`; return; }
