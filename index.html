@@ -1590,6 +1590,7 @@ const VISTAS_REG = [
   ["sin_salida", "Sin fichar la salida", x => !x.salida],
   ["tarde", "Llegaron tarde", x => x.tardanza_min > 0],
   ["antes", "Se fueron antes", x => x.salida_anticipada_min > 0],
+  ["extra", "Con horas extra", x => minutosExtra(x) > 0],
   ["mano", "Cargados a mano", x => !!x.manual],
   ["corregidos", "Corregidos", x => !!x.corregido_en],
   ["no_ficharon", "No ficharon", null],
@@ -1627,7 +1628,7 @@ function pintarRegistros() {
         <td class="whitespace-nowrap">${x.hora_entrada_prog ? fHorario({ hora_entrada: x.hora_entrada_prog, hora_salida: x.hora_salida_prog }) : "—"}</td>
         <td>${esc(x.oficina?.nombre || "—")}${x.oficina_salida && x.oficina_salida.nombre !== x.oficina?.nombre ? `<p class="text-xs text-slate-400">Salida: ${esc(x.oficina_salida.nombre)}</p>` : ""}</td>
         <td class="whitespace-nowrap">${fHora(x.entrada)}${iconoLugar(x.entrada_lugar, x.entrada_distancia_m)}</td><td class="whitespace-nowrap">${x.salida ? (fFecha(x.salida) !== fFecha(x.entrada) ? fFecha(x.salida) + " " : "") + fHora(x.salida) + iconoLugar(x.salida_lugar, x.salida_distancia_m) : "—"}</td>
-        <td class="whitespace-nowrap">${x.salida ? fMin(minutosTrabajados(x)) : "—"}</td><td class="whitespace-nowrap">${minutosExtra(x) > 0 ? `<span class="badge" style="background:#EDE9FE;color:#5B21B6;font-weight:700">+${fMin(minutosExtra(x))}</span>` : `<span class="text-slate-500">—</span>`}</td><td>${estadoBadge(x)}${x.manual ? `<p class="mt-1"><span class="badge bg-amber-500/15 text-amber-200" title="Cargado por ${esc(x.cargado_por || "")}${x.nota ? " · " + esc(x.nota) : ""}">✍️ A mano</span></p>` : ""}${x.corregido_en ? `<p class="mt-1"><span class="badge bg-sky-500/15 text-sky-200" title="${esc(x.correccion || "")}">✏️ Corregido · ${esc(x.corregido_por || "")}</span></p>` : ""}</td>
+        <td class="whitespace-nowrap">${x.salida ? fMin(minutosTrabajados(x)) : "—"}</td><td class="whitespace-nowrap">${minutosExtra(x) > 0 ? `<span class="badge" style="background:#EDE9FE;color:#5B21B6;font-weight:700">+${fMin(minutosExtra(x))}</span>` : `<span class="text-slate-500">—</span>`}</td><td>${estadoBadge(x)}${minutosExtra(x) > 0 ? `<p class="mt-1"><span class="badge" style="background:#EDE9FE;color:#5B21B6;font-weight:700">⏱️ Extra +${fMin(minutosExtra(x))}</span></p>` : ""}${x.manual ? `<p class="mt-1"><span class="badge bg-amber-500/15 text-amber-200" title="Cargado por ${esc(x.cargado_por || "")}${x.nota ? " · " + esc(x.nota) : ""}">✍️ A mano</span></p>` : ""}${x.corregido_en ? `<p class="mt-1"><span class="badge bg-sky-500/15 text-sky-200" title="${esc(x.correccion || "")}">✏️ Corregido · ${esc(x.corregido_por || "")}</span></p>` : ""}</td>
         <td class="whitespace-nowrap">${puedeEditar("registros") ? `${!x.salida ? `<button class="btn btn-sm btn-pri mr-1" title="Cargar la salida a mano" onclick="abrirFichajeManual('${x.colaborador_id}','${fFechaISO(x.entrada)}')"><i class="fa-solid fa-hand"></i>Salida</button>` : ""}<button class="btn btn-sm btn-sec" title="Corregir lo que ya está cargado" onclick="abrirCorreccion(${x.id})"><i class="fa-solid fa-pen"></i></button>` : ""}</td></tr>`).join("")
       : `<tr><td colspan="11" class="text-center text-slate-400 py-6">Sin fichajes en ese período con este filtro.</td></tr>`}
     </tbody></table></div>
