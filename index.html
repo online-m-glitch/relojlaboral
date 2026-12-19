@@ -169,6 +169,11 @@ function upsell(funcion) {
 }
 const TIPOS_AUS = { vacaciones: ["Vacaciones", "🏖️"], enfermedad: ["Enfermedad", "🤒"], franco: ["Franco", "🛋️"], licencia: ["Licencia", "📄"], estudio: ["Examen / estudio", "📚"], otro: ["Otro", "📌"] };
 // Minutos trabajados netos (descuenta pausas, también la que está en curso)
+// Horas extra: lo trabajado por encima de la jornada normal de la empresa (por defecto 8 h). Solo jornadas cerradas.
+function minutosExtra(x) {
+  if (!x.salida) return 0;
+  return Math.max(0, Math.round(minutosTrabajados(x)) - (+(S.empresa?.jornada_min) || 480));
+}
 function minutosTrabajados(x) {
   const fin = x.salida ? new Date(x.salida) : new Date();
   let m = (fin - new Date(x.entrada)) / 60000 - (x.pausa_min || 0);
@@ -1614,16 +1619,17 @@ function pintarRegistros() {
   const data = todos.filter(VISTAS_REG.find(v => v[0] === vista)[2]);
   S.cache.registros = data;
   const totMin = data.reduce((s, x) => s + (x.salida ? minutosTrabajados(x) : 0), 0);
+  const totExtra = data.reduce((s, x) => s + minutosExtra(x), 0), conExtra = data.filter(x => minutosExtra(x) > 0).length;
   $("regRes").innerHTML = chips + `
-    <p class="text-sm text-slate-400 mb-3">${data.length} fichaje(s) · ${fMin(totMin)} trabajadas (jornadas cerradas) · ${data.filter(x => x.tardanza_min > 0).length} tardanza(s) · ${data.filter(x => x.salida_anticipada_min > 0).length} salida(s) anticipada(s)${data.length === 2000 ? " · <span class='text-amber-300'>se muestran los primeros 2000, acotá las fechas</span>" : ""}</p>
-    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Colaborador</th><th>DNI</th><th>Horario</th><th>Oficina</th><th>Entrada</th><th>Salida</th><th>Tiempo</th><th>Estado</th><th></th></tr></thead><tbody>
+    <p class="text-sm text-slate-400 mb-3">${data.length} fichaje(s) · ${fMin(totMin)} trabajadas (jornadas cerradas) · <b class="text-violet-300">${fMin(totExtra)} extra</b>${conExtra ? ` en ${conExtra} jornada${conExtra === 1 ? "" : "s"}` : ""} (más de ${fMin(+(S.empresa.jornada_min) || 480)} por día) · ${data.filter(x => x.tardanza_min > 0).length} tardanza(s) · ${data.filter(x => x.salida_anticipada_min > 0).length} salida(s) anticipada(s)${data.length === 2000 ? " · <span class='text-amber-300'>se muestran los primeros 2000, acotá las fechas</span>" : ""}</p>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Colaborador</th><th>DNI</th><th>Horario</th><th>Oficina</th><th>Entrada</th><th>Salida</th><th>Tiempo</th><th title="Lo trabajado por encima de la jornada normal (Configuración)">Extra</th><th>Estado</th><th></th></tr></thead><tbody>
       ${data.length ? data.map(x => `<tr><td>${fFecha(x.entrada)}</td><td class="font-medium">${esc(x.colaboradores?.nombre)}</td><td class="font-mono text-xs">${esc(x.colaboradores?.dni)}</td>
         <td class="whitespace-nowrap">${x.hora_entrada_prog ? fHorario({ hora_entrada: x.hora_entrada_prog, hora_salida: x.hora_salida_prog }) : "—"}</td>
         <td>${esc(x.oficina?.nombre || "—")}${x.oficina_salida && x.oficina_salida.nombre !== x.oficina?.nombre ? `<p class="text-xs text-slate-400">Salida: ${esc(x.oficina_salida.nombre)}</p>` : ""}</td>
         <td class="whitespace-nowrap">${fHora(x.entrada)}${iconoLugar(x.entrada_lugar, x.entrada_distancia_m)}</td><td class="whitespace-nowrap">${x.salida ? (fFecha(x.salida) !== fFecha(x.entrada) ? fFecha(x.salida) + " " : "") + fHora(x.salida) + iconoLugar(x.salida_lugar, x.salida_distancia_m) : "—"}</td>
-        <td>${x.salida ? fMin(minutosTrabajados(x)) : "—"}</td><td>${estadoBadge(x)}${x.manual ? `<p class="mt-1"><span class="badge bg-amber-500/15 text-amber-200" title="Cargado por ${esc(x.cargado_por || "")}${x.nota ? " · " + esc(x.nota) : ""}">✍️ A mano</span></p>` : ""}${x.corregido_en ? `<p class="mt-1"><span class="badge bg-sky-500/15 text-sky-200" title="${esc(x.correccion || "")}">✏️ Corregido · ${esc(x.corregido_por || "")}</span></p>` : ""}</td>
+        <td class="whitespace-nowrap">${x.salida ? fMin(minutosTrabajados(x)) : "—"}</td><td class="whitespace-nowrap">${minutosExtra(x) > 0 ? `<span class="badge bg-violet-500/15 text-violet-200">+${fMin(minutosExtra(x))}</span>` : `<span class="text-slate-500">—</span>`}</td><td>${estadoBadge(x)}${x.manual ? `<p class="mt-1"><span class="badge bg-amber-500/15 text-amber-200" title="Cargado por ${esc(x.cargado_por || "")}${x.nota ? " · " + esc(x.nota) : ""}">✍️ A mano</span></p>` : ""}${x.corregido_en ? `<p class="mt-1"><span class="badge bg-sky-500/15 text-sky-200" title="${esc(x.correccion || "")}">✏️ Corregido · ${esc(x.corregido_por || "")}</span></p>` : ""}</td>
         <td class="whitespace-nowrap">${puedeEditar("registros") ? `${!x.salida ? `<button class="btn btn-sm btn-pri mr-1" title="Cargar la salida a mano" onclick="abrirFichajeManual('${x.colaborador_id}','${fFechaISO(x.entrada)}')"><i class="fa-solid fa-hand"></i>Salida</button>` : ""}<button class="btn btn-sm btn-sec" title="Corregir lo que ya está cargado" onclick="abrirCorreccion(${x.id})"><i class="fa-solid fa-pen"></i></button>` : ""}</td></tr>`).join("")
-      : `<tr><td colspan="10" class="text-center text-slate-400 py-6">Sin fichajes en ese período con este filtro.</td></tr>`}
+      : `<tr><td colspan="11" class="text-center text-slate-400 py-6">Sin fichajes en ese período con este filtro.</td></tr>`}
     </tbody></table></div>
     ${rech?.length ? `<div class="card overflow-x-auto mt-6">
       <div class="px-4 py-3 border-b border-slate-700 font-semibold text-sm"><i class="fa-solid fa-shield-halved text-red-400 mr-1"></i>Intentos rechazados (${rech.length})</div>
@@ -1771,6 +1777,7 @@ async function guardarCorreccion(id) {
   } catch (e) { return toast(errTxt(e), "error"); }
   cerrarModal(); toast("Fichaje corregido"); buscarRegistros();
 }
+const hhmmDe = m => { m = Math.round(m || 0); return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`; };
 function exportarRegistros() {
   if ((S.regVista || "todos") === "no_ficharon") {
     const n = S.regNoFicharon || [];
@@ -1785,11 +1792,11 @@ function exportarRegistros() {
   const d = S.cache.registros || [];
   if (!d.length) return toast("No hay registros para exportar", "error");
   const lug = l => l === "remoto" ? "Remoto" : l === "oficina" ? "Oficina" : "";
-  const filas = [["Fecha", "Colaborador", "DNI", "Horario", "Día laborable", "Oficina", "Entrada", "Lugar entrada", "Salida", "Lugar salida", "Pausas (min)", "Minutos trabajados", "Tardanza (min)", "Salida anticipada (min)", "Origen", "Cargado por", "Nota", "Correcciones"]].concat(
+  const filas = [["Fecha", "Colaborador", "DNI", "Horario", "Día laborable", "Oficina", "Entrada", "Lugar entrada", "Salida", "Lugar salida", "Pausas (min)", "Minutos trabajados", "Horas trabajadas", "Horas extra (min)", "Horas extra", "Tardanza (min)", "Salida anticipada (min)", "Origen", "Cargado por", "Nota", "Correcciones"]].concat(
     d.slice().reverse().map(x => [fFecha(x.entrada), x.colaboradores?.nombre, x.colaboradores?.dni,
       x.hora_entrada_prog ? `${hm(x.hora_entrada_prog)}-${hm(x.hora_salida_prog)}` : "", x.dia_laborable === false ? "No" : "Sí",
       x.oficina?.nombre || "", fHora(x.entrada), lug(x.entrada_lugar), x.salida ? fHora(x.salida) : "", lug(x.salida_lugar),
-      x.pausa_min || 0, x.salida ? Math.round(minutosTrabajados(x)) : "", x.tardanza_min, x.salida_anticipada_min || 0, x.manual ? "Cargado a mano" : "QR", x.cargado_por || "", x.nota || "", x.correccion || ""]));
+      x.pausa_min || 0, x.salida ? Math.round(minutosTrabajados(x)) : "", x.salida ? hhmmDe(minutosTrabajados(x)) : "", x.salida ? minutosExtra(x) : "", x.salida ? hhmmDe(minutosExtra(x)) : "", x.tardanza_min, x.salida_anticipada_min || 0, x.manual ? "Cargado a mano" : "QR", x.cargado_por || "", x.nota || "", x.correccion || ""]));
   const csv = "﻿" + filas.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(";")).join("\r\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -2592,6 +2599,9 @@ function tabAjustes() {
       <p class="font-semibold text-sm mt-4 mb-1">Tolerancia</p>
       <p class="text-sm text-slate-400 mb-4">Minutos de margen para todos los colaboradores. Llegar dentro de este margen no cuenta como tardanza, e irse dentro de este margen antes de la hora de salida no cuenta como salida anticipada.</p>
       <div class="max-w-[12rem]"><label class="lbl">Tolerancia (minutos)</label><input type="number" id="ajTol" min="0" max="240" class="inp" value="${e.tolerancia_min}" ${puedeEditar("configuracion") ? "" : "disabled"}></div>
+      <p class="font-semibold text-sm mt-6 mb-1">Jornada normal y horas extra</p>
+      <p class="text-sm text-slate-400 mb-3">Lo que alguien trabaja por encima de esta cantidad de horas en el día se cuenta como <b>hora extra</b> en Registros y en el Excel. Ej.: con 8 h, si trabajó 9 h son 1 h extra.</p>
+      <div class="max-w-[12rem]"><label class="lbl">Jornada normal (horas)</label><input type="number" id="ajJor" min="1" max="16" step="0.5" class="inp" value="${(+(e.jornada_min) || 480) / 60}" ${puedeEditar("configuracion") ? "" : "disabled"}></div>
       <p class="font-semibold text-sm mt-6 mb-1">Celular vinculado</p>
       <label class="flex items-start gap-2 text-sm cursor-pointer"><input type="checkbox" id="ajVinc" class="w-4 h-4 mt-0.5" ${e.vincular_dispositivo !== false ? "checked" : ""} ${puedeEditar("configuracion") ? "" : "disabled"}>
         <span>Cada colaborador ficha solo desde su propio celular. El primer fichaje vincula el celular al DNI; si cambia de teléfono, lo desvinculás desde <b>Colaboradores</b>. Apagalo solo si usan un celular o tablet compartido para fichar.</span></label>
@@ -2682,8 +2692,11 @@ async function guardarTolerancia() {
   if (!Number.isInteger(t) || t < 0 || t > 240) return toast("La tolerancia tiene que ser entre 0 y 240 minutos", "error");
   try {
     const v = $("ajVinc").checked;
+    const jor = Math.round(+String($("ajJor").value).replace(",", ".") * 60);
+    if (!(jor >= 60 && jor <= 960)) return toast("La jornada normal tiene que ser entre 1 y 16 horas", "error");
     await rpc("rl_guardar_config", { p_empresa: S.empresaId, p_tolerancia: t, p_vincular: v });
-    S.empresa.tolerancia_min = t; S.empresa.vincular_dispositivo = v; toast("Configuración guardada");
+    await rpc("rl_guardar_jornada", { p_empresa: S.empresaId, p_minutos: jor });
+    S.empresa.jornada_min = jor; S.empresa.tolerancia_min = t; S.empresa.vincular_dispositivo = v; toast("Configuración guardada");
   } catch (e) { toast(errTxt(e), "error"); }
 }
 
