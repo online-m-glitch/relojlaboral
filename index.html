@@ -169,10 +169,14 @@ function upsell(funcion) {
 }
 const TIPOS_AUS = { vacaciones: ["Vacaciones", "🏖️"], enfermedad: ["Enfermedad", "🤒"], franco: ["Franco", "🛋️"], licencia: ["Licencia", "📄"], estudio: ["Examen / estudio", "📚"], otro: ["Otro", "📌"] };
 // Minutos trabajados netos (descuenta pausas, también la que está en curso)
-// Horas extra: lo que se quedó después de su hora de salida, descontando lo que llegó tarde ese día.
-// Llegar antes no suma. En un día que no le toca trabajar, todo lo trabajado es extra. Solo jornadas cerradas.
+// Horas extra según la empresa (Configuración). Solo jornadas cerradas.
+//  'jornada': lo trabajado por encima de la jornada normal (8 h por defecto).
+//  'salida':  lo que se quedó después de su hora de salida, descontando lo que llegó tarde ese día. Llegar antes no suma.
+//             En un día que no le toca trabajar, todo lo trabajado es extra.
+const extraModo = () => S.empresa?.horas_extra_modo === "salida" ? "salida" : "jornada";
 function minutosExtra(x) {
   if (!x.salida) return 0;
+  if (extraModo() === "jornada") return Math.max(0, Math.round(minutosTrabajados(x)) - (+(S.empresa?.jornada_min) || 480));
   if (x.dia_laborable === false || !x.hora_salida_prog || !x.hora_entrada_prog) return Math.max(0, Math.round(minutosTrabajados(x)));
   const f = fFechaISO(x.entrada), ent = new Date(`${f}T${x.hora_entrada_prog.slice(0, 8)}-03:00`);
   const sal = new Date(`${f}T${x.hora_salida_prog.slice(0, 8)}-03:00`);
@@ -1628,8 +1632,8 @@ function pintarRegistros() {
   const totMin = data.reduce((s, x) => s + (x.salida ? minutosTrabajados(x) : 0), 0);
   const totExtra = data.reduce((s, x) => s + minutosExtra(x), 0), conExtra = data.filter(x => minutosExtra(x) > 0).length;
   $("regRes").innerHTML = chips + `
-    <p class="text-sm text-slate-400 mb-3">${data.length} fichaje(s) · ${fMin(totMin)} trabajadas (jornadas cerradas) · <b style="color:#5B21B6">${fMin(totExtra)} extra</b>${conExtra ? ` en ${conExtra} jornada${conExtra === 1 ? "" : "s"}` : ""} (después de su hora de salida) · ${data.filter(x => x.tardanza_min > 0).length} tardanza(s) · ${data.filter(x => x.salida_anticipada_min > 0).length} salida(s) anticipada(s)${data.length === 2000 ? " · <span class='text-amber-300'>se muestran los primeros 2000, acotá las fechas</span>" : ""}</p>
-    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Colaborador</th><th>DNI</th><th>Horario</th><th>Oficina</th><th>Entrada</th><th>Salida</th><th>Tiempo</th><th title="Lo que se quedó después de su hora de salida, descontando si llegó tarde">Extra</th><th>Estado</th><th></th></tr></thead><tbody>
+    <p class="text-sm text-slate-400 mb-3">${data.length} fichaje(s) · ${fMin(totMin)} trabajadas (jornadas cerradas) · <b style="color:#5B21B6">${fMin(totExtra)} extra</b>${conExtra ? ` en ${conExtra} jornada${conExtra === 1 ? "" : "s"}` : ""} (${extraModo() === "salida" ? "después de su hora de salida" : `más de ${fMin(+(S.empresa.jornada_min) || 480)} por día`}) · ${data.filter(x => x.tardanza_min > 0).length} tardanza(s) · ${data.filter(x => x.salida_anticipada_min > 0).length} salida(s) anticipada(s)${data.length === 2000 ? " · <span class='text-amber-300'>se muestran los primeros 2000, acotá las fechas</span>" : ""}</p>
+    <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Fecha</th><th>Colaborador</th><th>DNI</th><th>Horario</th><th>Oficina</th><th>Entrada</th><th>Salida</th><th>Tiempo</th><th title="Cómo se calcula: Configuración → Horas extra">Extra</th><th>Estado</th><th></th></tr></thead><tbody>
       ${data.length ? data.map(x => `<tr><td>${fFecha(x.entrada)}</td><td class="font-medium">${esc(x.colaboradores?.nombre)}</td><td class="font-mono text-xs">${esc(x.colaboradores?.dni)}</td>
         <td class="whitespace-nowrap">${x.hora_entrada_prog ? fHorario({ hora_entrada: x.hora_entrada_prog, hora_salida: x.hora_salida_prog }) : "—"}</td>
         <td>${esc(x.oficina?.nombre || "—")}${x.oficina_salida && x.oficina_salida.nombre !== x.oficina?.nombre ? `<p class="text-xs text-slate-400">Salida: ${esc(x.oficina_salida.nombre)}</p>` : ""}</td>
@@ -2607,7 +2611,12 @@ function tabAjustes() {
       <p class="text-sm text-slate-400 mb-4">Minutos de margen para todos los colaboradores. Llegar dentro de este margen no cuenta como tardanza, e irse dentro de este margen antes de la hora de salida no cuenta como salida anticipada.</p>
       <div class="max-w-[12rem]"><label class="lbl">Tolerancia (minutos)</label><input type="number" id="ajTol" min="0" max="240" class="inp" value="${e.tolerancia_min}" ${puedeEditar("configuracion") ? "" : "disabled"}></div>
       <p class="font-semibold text-sm mt-6 mb-1">Horas extra</p>
-      <p class="text-sm text-slate-400">Se cuenta como <b>hora extra</b> lo que cada uno se queda después de su hora de salida, descontando lo que llegó tarde ese día. Llegar antes no suma. Si trabaja un día que no le toca, todo ese día es extra.</p>
+      <p class="text-sm text-slate-400 mb-2">Cómo se cuentan en Registros y en el Excel:</p>
+      <label class="flex items-start gap-2 text-sm cursor-pointer mb-2"><input type="radio" name="ajModo" value="jornada" class="w-4 h-4 mt-0.5" ${extraModo() === "jornada" ? "checked" : ""} ${ed} onchange="$('ajJorBox').classList.toggle('hidden', false)">
+        <span><b>Por jornada:</b> lo que trabaja por encima de una cantidad de horas por día. Ej.: con 8 h, si trabajó 9 h es 1 h extra.</span></label>
+      <div id="ajJorBox" class="max-w-[12rem] ml-6 mb-3 ${extraModo() === "jornada" ? "" : "hidden"}"><label class="lbl">Jornada normal (horas)</label><input type="number" id="ajJor" min="1" max="16" step="0.5" class="inp" value="${(+(e.jornada_min) || 480) / 60}" ${ed}></div>
+      <label class="flex items-start gap-2 text-sm cursor-pointer"><input type="radio" name="ajModo" value="salida" class="w-4 h-4 mt-0.5" ${extraModo() === "salida" ? "checked" : ""} ${ed} onchange="$('ajJorBox').classList.toggle('hidden', true)">
+        <span><b>Después de la hora de salida:</b> solo cuenta lo que se queda después de su horario de salida, descontando lo que llegó tarde ese día. Llegar antes no suma. Si trabaja un día que no le toca, todo ese día es extra.</span></label>
       <p class="font-semibold text-sm mt-6 mb-1">Celular vinculado</p>
       <label class="flex items-start gap-2 text-sm cursor-pointer"><input type="checkbox" id="ajVinc" class="w-4 h-4 mt-0.5" ${e.vincular_dispositivo !== false ? "checked" : ""} ${puedeEditar("configuracion") ? "" : "disabled"}>
         <span>Cada colaborador ficha solo desde su propio celular. El primer fichaje vincula el celular al DNI; si cambia de teléfono, lo desvinculás desde <b>Colaboradores</b>. Apagalo solo si usan un celular o tablet compartido para fichar.</span></label>
@@ -2698,8 +2707,12 @@ async function guardarTolerancia() {
   if (!Number.isInteger(t) || t < 0 || t > 240) return toast("La tolerancia tiene que ser entre 0 y 240 minutos", "error");
   try {
     const v = $("ajVinc").checked;
+    const modo = document.querySelector("input[name=ajModo]:checked")?.value || "jornada";
+    const jor = Math.round(+String($("ajJor").value).replace(",", ".") * 60);
+    if (modo === "jornada" && !(jor >= 60 && jor <= 960)) return toast("La jornada normal tiene que ser entre 1 y 16 horas", "error");
     await rpc("rl_guardar_config", { p_empresa: S.empresaId, p_tolerancia: t, p_vincular: v });
-    S.empresa.tolerancia_min = t; S.empresa.vincular_dispositivo = v; toast("Configuración guardada");
+    await rpc("rl_guardar_jornada", { p_empresa: S.empresaId, p_minutos: jor >= 60 && jor <= 960 ? jor : 480, p_modo: modo });
+    S.empresa.jornada_min = jor >= 60 && jor <= 960 ? jor : 480; S.empresa.horas_extra_modo = modo; S.empresa.tolerancia_min = t; S.empresa.vincular_dispositivo = v; toast("Configuración guardada");
   } catch (e) { toast(errTxt(e), "error"); }
 }
 
