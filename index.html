@@ -1044,6 +1044,7 @@ async function tabPanel() {
           <div><h3 class="text-xl font-bold">Panel general</h3><p class="text-xs text-slate-400">Hoy, ${fFecha(new Date())} · se actualiza cada minuto</p></div>
           <button class="btn btn-sm btn-sec" onclick="tabPanel()"><i class="fa-solid fa-rotate"></i>Actualizar</button>
         </div>
+        <div id="vincPend"></div>
         ${r.feriado ? `<div class="rounded-xl bg-sky-500/10 border border-sky-500/30 p-3 text-sky-200 text-sm mb-4"><i class="fa-solid fa-calendar-xmark mr-1"></i>Hoy es <b>${esc(r.feriado)}</b>: no se esperan fichajes. Quien trabaje hoy queda registrado en día no laborable.</div>` : ""}
         <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
           ${stat("Presentes ahora", `${r.presentes} <span class="text-sm text-slate-400 font-normal">de ${r.programados} que trabajan hoy${r.en_pausa ? ` · ${r.en_pausa} en pausa` : ""}</span>`, "fa-user-check", "emerald")}
@@ -1071,6 +1072,7 @@ async function tabPanel() {
               <td>${fMin(minutosTrabajados(x))}</td><td>${estadoBadge(x)}</td></tr>`).join("")}
           </tbody></table>` : `<p class="p-4 text-sm text-slate-400">Nadie fichó todavía hoy.</p>`}
         </div>`;
+      pintarVinculos();
     } catch (e) { $("empMain").innerHTML = `<p class="text-red-400">${esc(errTxt(e))}</p>`; }
   };
   await cargar();
@@ -1118,6 +1120,29 @@ async function tabOficinas() {
 }
 
 // ---- Colaboradores ----
+// Pedidos de empleados para vincular un celular nuevo (también llegan por Telegram con botones).
+async function pintarVinculos() {
+  const box = $("vincPend"); if (!box) return;
+  const { data } = await sb.from("vinculo_pedidos").select("id, creado, distancia_m, tipo, colaboradores(nombre, dni), oficinas(nombre, radio_m)")
+    .eq("empresa_id", S.empresaId).eq("estado", "pendiente").gte("creado", new Date(Date.now() - 864e5).toISOString()).order("creado", { ascending: false });
+  if (!$("vincPend") || !data?.length) { if ($("vincPend")) $("vincPend").innerHTML = ""; return; }
+  const ed = puedeEditar("colaboradores");
+  $("vincPend").innerHTML = `<div class="card p-4 mb-4" style="border-color:#93C5FD;background:#EFF6FF">
+    <p class="font-semibold text-sm mb-2" style="color:#1E40AF"><i class="fa-solid fa-mobile-screen-button mr-1"></i>Pedidos para vincular un celular nuevo (${data.length})</p>
+    <p class="text-xs mb-3" style="color:#1E3A8A">Lo pidieron desde la pantalla de fichaje porque su DNI estaba vinculado a otro celular. Aprobalo si es su teléfono: ya puede fichar.</p>
+    ${data.map(v => `<div class="flex flex-wrap items-center justify-between gap-2 py-2 border-t" style="border-color:#BFDBFE">
+      <div><b>${esc(v.colaboradores?.nombre || "—")}</b> <span class="text-xs font-mono text-slate-500">DNI ${esc(v.colaboradores?.dni || "")}</span>
+        <p class="text-xs text-slate-500">${fHora(v.creado)} · ${esc(v.oficinas?.nombre || "")}${v.distancia_m != null ? (v.distancia_m <= (v.oficinas?.radio_m || 150) ? ` · en el lugar (a ${v.distancia_m} m)` : ` · <span style="color:#B45309">⚠️ lejos (a ${v.distancia_m} m)</span>`) : ""}</p></div>
+      ${ed ? `<div class="flex gap-2"><button class="btn btn-sm btn-pri" onclick="resolverVinculo(${v.id}, true)"><i class="fa-solid fa-check"></i>Aprobar</button><button class="btn btn-sm btn-sec" onclick="resolverVinculo(${v.id}, false)"><i class="fa-solid fa-xmark"></i>Rechazar</button></div>` : ""}
+    </div>`).join("")}</div>`;
+}
+async function resolverVinculo(id, aprobar) {
+  try {
+    const r = await rpc("rl_vinculo_resolver", { p_id: id, p_aprobar: aprobar });
+    toast(r?.ok ? (aprobar ? `Listo: ${r.nombre} ya puede fichar desde su celular nuevo` : "Pedido rechazado") : (r?.error || "No se pudo"), r?.ok ? "ok" : "error");
+    S.cache.colaboradores = null; pintarVinculos();
+  } catch (e) { toast(errTxt(e), "error"); }
+}
 async function tabColaboradores() {
   const [{ data, error }, { data: ofis }] = await Promise.all([
     sb.from("colaboradores").select("*").eq("empresa_id", S.empresaId).order("nombre"),
@@ -1130,11 +1155,12 @@ async function tabColaboradores() {
   $("empMain").innerHTML = `
     <div class="flex flex-wrap gap-3 justify-between items-center mb-4">
       <h3 class="text-xl font-bold">Colaboradores <span class="text-sm text-slate-400 font-normal">(${data.filter(c => c.estado === "Activa").length} activos)</span></h3>
+      <div id="vincPend" class="w-full"></div>
       <div class="flex gap-2"><input id="colBuscar" class="inp !w-56" placeholder="Buscar nombre, DNI o cargo" oninput="pintarColaboradores()">${puedeEditar("colaboradores") ? `<button class="btn btn-sec" onclick="abrirImportar()"><i class="fa-solid fa-file-excel"></i>Importar Excel</button><button class="btn btn-pri" onclick="abrirColaborador()"><i class="fa-solid fa-plus"></i>Nuevo</button>` : ""}</div>
     </div>
     <div id="colCargos" class="flex flex-wrap gap-2 mb-4"></div>
     <div class="card overflow-x-auto"><table class="tbl"><thead><tr><th>Nombre</th><th>DNI</th><th>Cargo</th><th>Horario</th><th>Días</th><th>Celular</th><th>Remoto</th><th>Estado</th><th></th></tr></thead><tbody id="colBody"></tbody></table></div>`;
-  pintarColaboradores();
+  pintarColaboradores(); pintarVinculos();
 }
 function pintarColaboradores() {
   const q = ($("colBuscar")?.value || "").toLowerCase().trim();
@@ -2824,16 +2850,32 @@ async function revisarPermisoUbicacion() {
   } catch {}
 }
 // Identificador de este celular (se crea una vez y queda guardado en el navegador)
+// Identificador de este celular. Se guarda en dos lugares (almacenamiento del navegador y una cookie de 2 años)
+// para que, si el navegador borra uno, se recupere del otro y el empleado no quede "desvinculado".
 function idDispositivo() {
-  try {
-    let t = localStorage.getItem("rl_dispositivo");
-    if (!t || t.length < 16) {
-      const a = new Uint8Array(24); crypto.getRandomValues(a);
-      t = [...a].map(b => b.toString(16).padStart(2, "0")).join("");
-      localStorage.setItem("rl_dispositivo", t);
-    }
-    return t;
-  } catch { return null; }
+  const deCookie = () => { try { return (document.cookie.match(/(?:^|; )rl_disp=([0-9a-f]{16,64})/) || [])[1] || null; } catch { return null; } };
+  const guardar = t => {
+    try { localStorage.setItem("rl_dispositivo", t); } catch {}
+    try { document.cookie = `rl_disp=${t}; max-age=63072000; path=/; SameSite=Lax; Secure`; } catch {}
+  };
+  let t = null;
+  try { t = localStorage.getItem("rl_dispositivo"); } catch {}
+  if (!t || t.length < 16) t = deCookie();
+  if (!t || t.length < 16) { const a = new Uint8Array(24); crypto.getRandomValues(a); t = [...a].map(b => b.toString(16).padStart(2, "0")).join(""); }
+  guardar(t);
+  return t;
+}
+// El DNI está vinculado a otro celular: el empleado pide que vinculen este y el encargado lo aprueba (Telegram o panel).
+async function pedirVinculo(tipo) {
+  const dni = $("dniInput").value.replace(/\D/g, ""), b = $("btnPedirVinc");
+  if (b) { b.disabled = true; b.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>Enviando…`; }
+  const pos = S.ultimaPos || {};
+  let r; try { r = await rpc("rl_pedir_vinculo", { p_token: qrParam, p_dni: dni, p_dispositivo: idDispositivo(), p_tipo: tipo, p_lat: pos.lat ?? null, p_lng: pos.lng ?? null }); }
+  catch { r = { ok: false, error: "Sin conexión. Probá de nuevo." }; }
+  const box = $("vincBox"); if (!box) return;
+  box.innerHTML = r.ok
+    ? `<div class="rounded-xl p-3 mt-2 text-sm" style="background:#ECFDF5;color:#065F46"><b>✅ Pedido enviado.</b> Le avisamos a tu encargado. Cuando lo apruebe, volvé a tocar <b>${tipo === "salida" ? "Salida" : "Entrada"}</b> desde este mismo celular. Tu intento quedó registrado.</div>`
+    : `<p class="text-sm text-red-500 mt-2">${esc(r.error)}</p>`;
 }
 function obtenerUbicacion() {
   return new Promise(res => {
@@ -2849,7 +2891,7 @@ function obtenerUbicacion() {
 function estadoFichaje(t) { const e = $("fichEstado"); if (!e) return; e.textContent = t || ""; e.classList.toggle("hidden", !t); }
 async function fichar(tipo) {
   const dni = $("dniInput").value.replace(/\D/g, "");
-  $("fichErr").textContent = "";
+  $("fichErr").textContent = ""; $("vincBox")?.remove();
   if (dni.length < 6) { $("fichErr").textContent = "Ingresá tu DNI completo."; return; }
   const botones = ["btnEnt", "btnSal", "btnPau", "btnReg"].map($).filter(Boolean);
   botones.forEach(b => b.disabled = true);
@@ -2871,7 +2913,14 @@ async function fichar(tipo) {
   let r;
   try { r = await rpc("rl_fichar", { p_token: qrParam, p_dni: dni, p_tipo: tipo, p_lat: pos.lat, p_lng: pos.lng, p_precision: pos.precision, p_dispositivo: idDispositivo() }); }
   catch { r = { ok: false, error: "Sin conexión. Probá de nuevo." }; }
-  if (!r.ok) return reactivar(r.error);
+  if (!r.ok) {
+    reactivar(r.error);
+    if (r.pedir_vinculo) {
+      S.ultimaPos = pos;
+      $("fichErr").insertAdjacentHTML("afterend", `<div id="vincBox"><button id="btnPedirVinc" class="btn btn-pri w-full mt-2" onclick="pedirVinculo('${tipo}')"><i class="fa-solid fa-mobile-screen-button"></i>Pedir que vinculen este celular</button></div>`);
+    }
+    return;
+  }
   estadoFichaje("");
   const ent = r.tipo === "entrada", pau = r.tipo === "pausa" || r.tipo === "regreso";
   const titulo = { entrada: "Entrada registrada", salida: "Salida registrada", pausa: "Pausa iniciada", regreso: "Regreso registrado" }[r.tipo];
